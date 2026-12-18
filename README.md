@@ -28,8 +28,10 @@ Liitin kuvaa työkalunsa ja käynnistää palvelimen:
 from silon_mcp.app import create_app, serve
 from silon_mcp.tools import Tool, ToolContext
 
+
 async def whoami(context: ToolContext) -> dict:
     return {"email": context.user_email}
+
 
 TOOLS = [Tool(name="whoami", description="…", handler=whoami, group="read")]
 
