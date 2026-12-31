@@ -1,6 +1,6 @@
 [project]
 name = "silon-mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "Shared base of remote MCP connectors: OAuth 2.1 with Google sign-in, user allowlist, per-user tools, write change log and JSON logs"
 readme = "README.md"
 license = "MIT"

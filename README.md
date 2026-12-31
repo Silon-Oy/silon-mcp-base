@@ -9,6 +9,7 @@ Liitin kuvaa vain omat työkalunsa, ja pohja hoitaa kaiken muun:
 | Pääsy | `oauth/access.py` | Sallitut käyttäjät: sähköpostiosoite (`ALLOWED_EMAILS`) tai Google Workspace -verkkotunnus allekirjoitetusta `hd`-tiedosta (`ALLOWED_DOMAINS`). Lista tarkistetaan jokaisella tunnisteen käytöllä, joten poisto tehoaa heti. |
 | Käyttäjäkohtaiset työkalut | `permissions.py` | Jokainen työkalu kuuluu ryhmään, ja oikeustiedosto (TOML) antaa ryhmiä osoitteelle tai verkkotunnukselle. Ilman tiedostoa jokainen sallittu käyttäjä saa kaikki ryhmät. |
 | Luku ja kirjoitus erikseen | `tools.py`, `changelog.py` | Kirjoittava työkalu merkitään `writes=True`. Sen jokaisesta kutsusta tallentuu muutoslokiin rivi ennen kirjoitusta (kuka, mikä työkalu, millä argumenteilla), ja lopputulos kirjataan kutsun jälkeen. Jos riviä ei saada talteen, kirjoitusta ei tehdä. Kirjoitusta ei koskaan yritetä uudelleen. |
+| Hyväksyntälomake | `approval.py`, `tools.py` | Työkalu, jolla on `approval`-funktio, suoritetaan vasta, kun käyttäjä on hyväksynyt sen Claudessa avautuvalla lomakkeella. Lomake pätee samalle käyttäjälle, työkalulle ja argumenteille kerran ja kymmenen minuuttia. Jos tilanne on muuttunut sillä välin, lomake näytetään uudelleen. Vaatii asiakkaan, joka tukee MCP-versiota 2026-07-28 ja lomakkeita; muuten kutsu hylätään. |
 | Tuloksen sallittujen kenttien lista | `allowlist.py` | Työkalun tulos kulkee sen `output_schema`-listan läpi, joten palvelun myöhemmin lisäämä kenttä ei vuoda mallille. |
 | Lokit | `log.py` | JSON-rivit: aikaleima, vakavuus, viesti ja ketjutunniste (`request_id`) omissa kentissään. Sähköpostiosoitteet näkyvät vain tiivisteinä, ja rekisteröidyt salaisuudet, tiivisteet ja henkilötunnukset peitetään. |
 | Rajat | `ratelimit.py`, `tools.py`, `oauth/google.py` | Käyttäjäkohtainen pyyntöraja minuutissa, aikaraja jokaiselle työkalukutsulle ja eksplisiittinen aikakatkaisu Googlen kutsuille. |
@@ -19,7 +20,7 @@ Liitin kuvaa vain omat työkalunsa, ja pohja hoitaa kaiken muun:
 Riippuvuus versiotagilla:
 
 ```toml
-dependencies = ["silon-mcp @ git+https://github.com/Silon-Oy/silon-mcp-base@v0.1.0"]
+dependencies = ["silon-mcp @ git+https://github.com/Silon-Oy/silon-mcp-base@v0.2.0"]
 ```
 
 Liitin kuvaa työkalunsa ja käynnistää palvelimen:
@@ -74,7 +75,7 @@ Testit eivät käytä verkkoa: Google korvataan `tests/helpers.py`:n `FakeGoogle
 
 ## Versiot
 
-Semanttinen versio `pyproject.toml`:ssä ja sama tagi (`v0.1.0`). Liittimet kiinnittävät tagin,
+Semanttinen versio `pyproject.toml`:ssä ja sama tagi (`v0.2.0`). Liittimet kiinnittävät tagin,
 joten muutos ei siirry liittimeen ennen kuin sen riippuvuus päivitetään.
 
 ## Lisenssi

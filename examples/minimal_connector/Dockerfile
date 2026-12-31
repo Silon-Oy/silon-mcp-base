@@ -2,7 +2,7 @@
 #   docker build -f examples/minimal_connector/Dockerfile -t silon-minimal-connector .
 # The example installs the library from this checkout. A connector in its own repository
 # depends on a tagged version instead:
-#   "silon-mcp @ git+https://github.com/Silon-Oy/silon-mcp-base@v0.1.0"
+#   "silon-mcp @ git+https://github.com/Silon-Oy/silon-mcp-base@v0.2.0"
 
 # --- Build: install the library and its locked dependencies into /app/.venv.
 FROM python:3.12-slim AS build

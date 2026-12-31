@@ -10,11 +10,13 @@ a call:
    rule; ``server-state-guard``). A denied call runs nothing, is logged as
    ``outcome=denied`` and returns a fixed text that tells nothing about other users,
 3. reject unknown and missing arguments before the handler runs,
-4. for a writing tool, save a change row first (``changelog``); if that fails, stop,
-5. run the handler once within ``timeout_seconds`` (``external-timeout``); a write is never
+4. for a tool with ``approval``, show the user a form and stop, until the call comes back with
+   the user's approval (``approval``),
+5. for a writing tool, save a change row first (``changelog``); if that fails, stop,
+6. run the handler once within ``timeout_seconds`` (``external-timeout``); a write is never
    retried,
-6. pass the result through the tool's output allowlist when it has one (``allowlist-output``),
-7. turn any error into an MCP tool error with ``tool_error_text``.
+7. pass the result through the tool's output allowlist when it has one (``allowlist-output``),
+8. turn any error into an MCP tool error with ``tool_error_text``.
 
 Listing: ``list_tools`` shows a user only the tools of the groups the user may use, and
 marks each tool read-only or not (MCP tool annotations). The listing is a convenience derived
@@ -39,9 +41,12 @@ import mcp_types as types
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.context import ServerRequestContext
 from mcp.server.lowlevel import Server
+from mcp.server.request_state import RequestStateBoundary, RequestStateSecurity
+from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
 from silon_mcp import log
 from silon_mcp.allowlist import Schema, enforce
+from silon_mcp.approval import APPROVAL_TTL_SECONDS, ApprovalForm, Approvals, Round
 from silon_mcp.changelog import FAILED, SUCCEEDED, UNKNOWN, ChangeLog, ChangeRecord
 from silon_mcp.log import hash_email, redact
 from silon_mcp.permissions import Permissions
@@ -58,6 +63,11 @@ TIMED_OUT_WRITE = (
     "trying again."
 )
 CHANGELOG_FAILED = "The change could not be recorded, so it was not made."
+NOT_APPROVED = "The user did not approve this in the form, so nothing was done."
+FORM_UNSUPPORTED = (
+    "This tool runs only after the user approves it in a form, and this client cannot show one. "
+    "Nothing was done."
+)
 
 
 class ToolInputError(ValueError):
@@ -93,6 +103,7 @@ class ToolContext:
 
 
 Handler = Callable[..., Awaitable[Any]]
+Approval = Callable[..., Awaitable[ApprovalForm]]
 
 
 @dataclass(frozen=True)
@@ -108,6 +119,9 @@ class Tool:
     # True when the tool changes anything outside this connector; such calls are logged in
     # the change log before they run.
     writes: bool = False
+    # Builds the form the user must approve before the handler runs (approval). Gets the same
+    # arguments as the handler and must not change anything: it runs again when the answer comes.
+    approval: Approval | None = None
     # Allowlist of the result (allowlist.enforce); None returns the handler's result as is.
     output_schema: Schema | None = None
 
@@ -157,6 +171,7 @@ class ToolRouter:
         self._changelog = changelog
         self._timeout = timeout_seconds
         self._limiter = rate_limiter
+        self._approvals = Approvals()
 
     @property
     def groups(self) -> frozenset[str]:
@@ -192,9 +207,16 @@ class ToolRouter:
                 raise ToolInputError(f"{name} is required")
 
     async def call(
-        self, name: str, arguments: Mapping[str, Any] | None, user_email: str | None
-    ) -> types.CallToolResult:
-        """Run tool ``name`` for ``user_email``; the result or error comes back as a result."""
+        self,
+        name: str,
+        arguments: Mapping[str, Any] | None,
+        user_email: str | None,
+        approval_round: Round | None = None,
+    ) -> types.CallToolResult | types.InputRequiredResult:
+        """Run tool ``name`` for ``user_email``; the result or error comes back as a result.
+
+        A tool that needs approval answers with a form until the user has approved the call.
+        """
         start = time.monotonic()
         fields: dict[str, object] = {"tool": name}
         if user_email:
@@ -211,6 +233,18 @@ class ToolRouter:
                 raise RateLimitedError
             rest = dict(arguments or {})
             self._check_arguments(tool, rest)
+            if tool.approval is not None:
+                form = await self._form_to_show(tool, rest, user_email, approval_round or Round())
+                if form is not None:
+                    logger.info(
+                        "tool call waits for approval",
+                        extra={
+                            **fields,
+                            "outcome": "approval_asked",
+                            "duration_ms": _elapsed_ms(start),
+                        },
+                    )
+                    return self._approvals.ask(form, user_email)
             if tool.writes:
                 change = self._begin_change(tool, rest, user_email)
                 fields["change_id"] = change.id
@@ -228,6 +262,22 @@ class ToolRouter:
         )
         text = json.dumps(result, ensure_ascii=False, default=str)
         return types.CallToolResult(content=[types.TextContent(type="text", text=text)])
+
+    async def _form_to_show(
+        self, tool: Tool, arguments: Mapping[str, Any], email: str, current: Round
+    ) -> ApprovalForm | None:
+        """The form the user still has to answer; None when this call carries the approval."""
+        assert tool.approval is not None  # noqa: S101 - the caller checked it
+        if not current.can_ask:
+            raise ToolRefusal(FORM_UNSUPPORTED)
+        answered = self._approvals.answered(current, email)
+        with anyio.fail_after(self._timeout):
+            form = await tool.approval(ToolContext(email, log.request_id.get()), **arguments)
+        if answered is None:
+            return form
+        if not self._approvals.approved(form, current):
+            raise ToolRefusal(NOT_APPROVED)
+        return None if answered == form.digest() else form
 
     def _begin_change(self, tool: Tool, arguments: Mapping[str, Any], email: str) -> ChangeRecord:
         try:
@@ -283,6 +333,16 @@ def signed_in_email() -> str | None:
     return email if isinstance(email, str) and email else None
 
 
+def can_show_form(ctx: ServerRequestContext[Any]) -> bool:
+    """True when the client declared that it can show a form and answer it with a new call."""
+    if ctx.protocol_version not in MODERN_PROTOCOL_VERSIONS:
+        return False
+    capabilities = ctx.session.client_capabilities
+    return bool(
+        capabilities and capabilities.elicitation and capabilities.elicitation.form is not None
+    )
+
+
 def build_server(
     router: ToolRouter, *, name: str, version: str, instructions: str | None
 ) -> Server[Any]:
@@ -294,11 +354,16 @@ def build_server(
         return types.ListToolsResult(tools=router.list_tools(signed_in_email()))
 
     async def on_call_tool(
-        _ctx: ServerRequestContext[Any], params: types.CallToolRequestParams
-    ) -> types.CallToolResult:
-        return await router.call(params.name, params.arguments, signed_in_email())
+        ctx: ServerRequestContext[Any], params: types.CallToolRequestParams
+    ) -> types.CallToolResult | types.InputRequiredResult:
+        return await router.call(
+            params.name,
+            params.arguments,
+            signed_in_email(),
+            Round(can_show_form(ctx), params.input_responses, params.request_state),
+        )
 
-    return Server(
+    server = Server(
         name,
         version=version,
         instructions=instructions,
@@ -306,3 +371,8 @@ def build_server(
         on_list_tools=on_list_tools,
         on_call_tool=on_call_tool,
     )
+    # The state of an open form comes back through the client, so it is sealed on the way out and
+    # verified on the way in: same user, same tool, same arguments, not expired.
+    security = RequestStateSecurity.ephemeral(ttl=APPROVAL_TTL_SECONDS)
+    server.middleware.append(RequestStateBoundary(security, default_audience=name))
+    return server
