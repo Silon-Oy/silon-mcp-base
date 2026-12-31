@@ -13,7 +13,8 @@
 
 The databases live in ``DATA_DIR``: ``oauth.sqlite3`` (clients, digests of codes and
 tokens) and ``changes.sqlite3`` (change log of writing tools). The transport is stateless,
-so any instance can answer any request and no session is lost on a restart.
+so no session is lost on a restart; only an open approval form (``approval``) has to be asked
+again.
 """
 
 from __future__ import annotations
